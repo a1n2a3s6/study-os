@@ -1,0 +1,3 @@
+# Optional local PDF engine (install locally for server-side PDF generation)
+-r requirements.txt
+weasyprint>=60.0
