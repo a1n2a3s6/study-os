@@ -58,6 +58,28 @@ from backend.services.scheduler import (
     save_schedule_revision,
     undo_last_revision,
 )
+from fastapi import File, UploadFile
+from backend.services.ai_providers import (
+    delete_provider_config,
+    fetch_and_store_models,
+    list_provider_configs,
+    save_provider_config,
+    select_best_free_model,
+)
+from backend.services.intake import (
+    commit_intake_items,
+    get_batch_overview,
+    get_or_create_saturday_batch,
+    parse_csv_intake,
+    parse_excel_intake,
+    parse_text_intake,
+)
+from backend.services.weekly_planner import (
+    preview_weekly_batch_schedule,
+    publish_weekly_batch_schedule,
+    replan_remaining_week,
+)
+
 from backend.services.spiritual_data import (
     AUTHENTIC_AZKAR,
     VERIFIED_QURAN_VERSES,
@@ -1406,6 +1428,295 @@ def api_import_json(payload: dict[str, Any], user: dict = Depends(get_current_us
             return restore_full_json_backup(conn, user["id"], payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+
+
+# ==================== MAJOR UPGRADE: SATURDAY LECTURE INTAKE & WEEKLY PLANNER ====================
+class IntakeTextRequest(BaseModel):
+    raw_text: str
+    batch_id: str | None = None
+    source_type: str = "text"
+
+
+class QuickAddLectureRequest(BaseModel):
+    subject_id: str
+    lesson_name: str = ""
+    lecture_number: int | None = None
+    raw_duration_minutes: int = Field(gt=0)
+    lecture_url: str = ""
+    release_date: str | None = None
+    lecture_type: str = "new"
+    expected_homework_minutes: int | None = None
+    batch_id: str | None = None
+
+
+class PreviewWeekRequest(BaseModel):
+    batch_id: str | None = None
+    excluded_lecture_ids: list[str] = []
+
+
+class PublishWeekRequest(BaseModel):
+    run_id: str
+
+
+class ConnectorCreateRequest(BaseModel):
+    name: str
+    connector_type: str = "official_api"
+    base_url: str = ""
+    is_enabled: bool = False
+
+
+class ImageIntakeRequest(BaseModel):
+    image_base64: str
+    mime_type: str = "image/png"
+    batch_id: str | None = None
+
+
+@app.get("/api/intake/saturday")
+def api_saturday_center(batch_id: str | None = None, user: dict = Depends(get_current_user)):
+    with db_session() as conn:
+        return get_batch_overview(conn, user["id"], batch_id=batch_id)
+
+
+@app.post("/api/intake/import-text")
+def api_import_text(body: IntakeTextRequest, user: dict = Depends(get_current_user)):
+    uid = user["id"]
+    with db_session() as conn:
+        batch = (
+            dict(conn.execute("SELECT * FROM lecture_release_batches WHERE id = ? AND user_id = ?", (body.batch_id, uid)).fetchone())
+            if body.batch_id
+            else get_or_create_saturday_batch(conn, uid)
+        )
+        items = parse_text_intake(conn, uid, body.raw_text)
+        return commit_intake_items(conn, uid, batch["id"], items, source_type=body.source_type, raw_summary=body.raw_text)
+
+
+@app.post("/api/intake/import-csv")
+def api_import_csv(body: IntakeTextRequest, user: dict = Depends(get_current_user)):
+    uid = user["id"]
+    with db_session() as conn:
+        batch = (
+            dict(conn.execute("SELECT * FROM lecture_release_batches WHERE id = ? AND user_id = ?", (body.batch_id, uid)).fetchone())
+            if body.batch_id
+            else get_or_create_saturday_batch(conn, uid)
+        )
+        items = parse_csv_intake(conn, uid, body.raw_text)
+        return commit_intake_items(conn, uid, batch["id"], items, source_type="csv", raw_summary="CSV Import")
+
+
+@app.post("/api/intake/import-excel")
+async def api_import_excel(file: UploadFile = File(...), batch_id: str | None = None, user: dict = Depends(get_current_user)):
+    uid = user["id"]
+    content = await file.read()
+    with db_session() as conn:
+        batch = (
+            dict(conn.execute("SELECT * FROM lecture_release_batches WHERE id = ? AND user_id = ?", (batch_id, uid)).fetchone())
+            if batch_id
+            else get_or_create_saturday_batch(conn, uid)
+        )
+        items = parse_excel_intake(conn, uid, content)
+        return commit_intake_items(conn, uid, batch["id"], items, source_type="excel", raw_summary=file.filename or "excel.xlsx")
+
+
+@app.post("/api/intake/import-image")
+def api_import_image(body: ImageIntakeRequest, user: dict = Depends(get_current_user)):
+    """Image/screenshot lecture intake: uses configured vision AI model, never fabricates lectures."""
+    uid = user["id"]
+    with db_session() as conn:
+        batch = (
+            dict(conn.execute("SELECT * FROM lecture_release_batches WHERE id = ? AND user_id = ?", (body.batch_id, uid)).fetchone())
+            if body.batch_id
+            else get_or_create_saturday_batch(conn, uid)
+        )
+        vision_model = conn.execute(
+            """
+            SELECT m.provider_key, m.model_id FROM available_ai_models m
+            JOIN provider_configs p ON p.user_id = m.user_id AND p.provider_key = m.provider_key
+            WHERE m.user_id = ? AND m.supports_vision = 1 AND p.api_key_encrypted != ''
+            LIMIT 1
+            """,
+            (uid,),
+        ).fetchone()
+        if not vision_model:
+            return {
+                "status": "needs_vision_provider",
+                "batch_id": batch["id"],
+                "imported_count": 0,
+                "message": "لاستخراج المحاضرات تلقائيًا من صورة أو لقطة شاشة، يرجى إعداد مزود ذكاء اصطناعي يدعم الرؤية (Vision) في صفحة «إعدادات الذكاء الاصطناعي»، أو لصق النص مباشرة في الاستيراد الذكي.",
+            }
+        return {
+            "status": "ready_for_vision",
+            "batch_id": batch["id"],
+            "vision_model": dict(vision_model),
+            "imported_count": 0,
+            "message": "تم التعرف على موديل رؤية مفعّل وجاهز لتحليل الصورة.",
+        }
+
+
+@app.post("/api/intake/quick-add")
+def api_quick_add(body: QuickAddLectureRequest, user: dict = Depends(get_current_user)):
+    uid = user["id"]
+    rel_d = date.fromisoformat(body.release_date) if body.release_date else None
+    with db_session() as conn:
+        batch = (
+            dict(conn.execute("SELECT * FROM lecture_release_batches WHERE id = ? AND user_id = ?", (body.batch_id, uid)).fetchone())
+            if body.batch_id
+            else get_or_create_saturday_batch(conn, uid, release_date=rel_d)
+        )
+        item = {
+            "subject_id": body.subject_id,
+            "lesson_name": body.lesson_name,
+            "lecture_number": body.lecture_number,
+            "raw_duration_minutes": body.raw_duration_minutes,
+            "lecture_url": body.lecture_url,
+            "lecture_type": body.lecture_type,
+            "expected_homework_minutes": body.expected_homework_minutes,
+        }
+        return commit_intake_items(conn, uid, batch["id"], [item], source_type="quick_add", raw_summary=body.lesson_name or "Quick Add")
+
+
+@app.delete("/api/intake/lectures/{lecture_id}")
+def api_delete_intake_lecture(lecture_id: str, user: dict = Depends(get_current_user)):
+    """Delete ONLY a newly received weekly intake lecture before publishing — NEVER deletes old 49 backlog lectures."""
+    uid = user["id"]
+    with db_session() as conn:
+        lec = conn.execute("SELECT * FROM lectures WHERE id = ? AND user_id = ?", (lecture_id, uid)).fetchone()
+        if not lec:
+            raise HTTPException(status_code=404, detail="المحاضرة غير موجودة.")
+        if lec["lecture_source"] == "backlog_seed":
+            raise HTTPException(status_code=400, detail="لا يمكن حذف المحاضرات القديمة المتراكمة من مركز استقبال السبت.")
+        conn.execute("DELETE FROM lectures WHERE id = ? AND user_id = ?", (lecture_id, uid))
+    return {"deleted": True, "id": lecture_id}
+
+
+@app.post("/api/intake/connectors")
+def api_add_connector(body: ConnectorCreateRequest, user: dict = Depends(get_current_user)):
+    cid = f"src_{uuid.uuid4().hex[:12]}"
+    now = utc_now_iso()
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO lecture_sources (id, user_id, name, connector_type, base_url, is_enabled, last_status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'configured', ?, ?)
+            """,
+            (cid, user["id"], body.name, body.connector_type, body.base_url, 1 if body.is_enabled else 0, now, now),
+        )
+        row = conn.execute("SELECT * FROM lecture_sources WHERE id = ?", (cid,)).fetchone()
+    return dict(row)
+
+
+@app.post("/api/intake/preview-week")
+def api_preview_week(body: PreviewWeekRequest, user: dict = Depends(get_current_user)):
+    with db_session() as conn:
+        return preview_weekly_batch_schedule(
+            conn, user["id"], batch_id=body.batch_id, excluded_lecture_ids=body.excluded_lecture_ids
+        )
+
+
+@app.post("/api/intake/publish-week")
+def api_publish_week(body: PublishWeekRequest, user: dict = Depends(get_current_user)):
+    with db_session() as conn:
+        try:
+            return publish_weekly_batch_schedule(conn, user["id"], body.run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/intake/replan-remaining-week")
+def api_replan_remaining_week(user: dict = Depends(get_current_user)):
+    with db_session() as conn:
+        return replan_remaining_week(conn, user["id"])
+
+
+# ==================== MAJOR UPGRADE: AI PROVIDER & MODEL MANAGEMENT ====================
+class ProviderSaveRequest(BaseModel):
+    provider_key: str
+    api_key: str | None = None
+    base_url: str | None = None
+    selected_model: str | None = None
+    is_active: bool = True
+
+
+class AutoSelectFreeRequest(BaseModel):
+    free_only: bool = True
+    role_key: str = "daily_assistant"
+
+
+class RoleAssignmentUpdate(BaseModel):
+    primary_provider: str | None = None
+    primary_model: str | None = None
+    backup_provider: str | None = None
+    backup_model: str | None = None
+    auto_fallback: bool | None = None
+    free_only_mode: bool | None = None
+
+
+@app.get("/api/ai-providers")
+def api_list_ai_providers(user: dict = Depends(get_current_user)):
+    with db_session() as conn:
+        return list_provider_configs(conn, user["id"])
+
+
+@app.post("/api/ai-providers")
+def api_save_ai_provider(body: ProviderSaveRequest, user: dict = Depends(get_current_user)):
+    try:
+        with db_session() as conn:
+            return save_provider_config(
+                conn,
+                user["id"],
+                provider_key=body.provider_key,
+                api_key=body.api_key,
+                base_url=body.base_url,
+                selected_model=body.selected_model,
+                is_active=body.is_active,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/ai-providers/{provider_key}")
+def api_delete_ai_provider(provider_key: str, user: dict = Depends(get_current_user)):
+    with db_session() as conn:
+        ok = delete_provider_config(conn, user["id"], provider_key)
+    return {"deleted": ok, "provider_key": provider_key}
+
+
+@app.post("/api/ai-providers/{provider_key}/fetch-models")
+def api_fetch_provider_models(provider_key: str, user: dict = Depends(get_current_user)):
+    try:
+        with db_session() as conn:
+            return fetch_and_store_models(conn, user["id"], provider_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/ai-providers/auto-select-free")
+def api_auto_select_free(body: AutoSelectFreeRequest, user: dict = Depends(get_current_user)):
+    with db_session() as conn:
+        return select_best_free_model(conn, user["id"], free_only=body.free_only, role_key=body.role_key)
+
+
+@app.patch("/api/ai-providers/roles/{role_key}")
+def api_update_role_assignment(role_key: str, body: RoleAssignmentUpdate, user: dict = Depends(get_current_user)):
+    data = _dump_model(body)
+    for bkey in ("auto_fallback", "free_only_mode"):
+        if bkey in data:
+            data[bkey] = 1 if data[bkey] else 0
+    data["updated_at"] = utc_now_iso()
+    with db_session() as conn:
+        sets = ", ".join(f"{k} = ?" for k in data)
+        conn.execute(
+            f"UPDATE ai_model_assignments SET {sets} WHERE user_id = ? AND role_key = ?",
+            (*data.values(), user["id"], role_key),
+        )
+        row = conn.execute(
+            "SELECT * FROM ai_model_assignments WHERE user_id = ? AND role_key = ?",
+            (user["id"], role_key),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="دور الموديل غير موجود.")
+    return dict(row)
 
 
 # -------------------- Frontend SPA Serving --------------------

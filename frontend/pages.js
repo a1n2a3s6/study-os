@@ -1208,6 +1208,8 @@ window.StudyOSPages = (() => {
       calendar: renderCalendar,
       subjects: renderSubjects,
       "subject-detail": renderSubjectDetail,
+      "saturday-center": window.StudyOSUpgradePages.renderSaturdayCenter,
+      "ai-providers": window.StudyOSUpgradePages.renderAIProviders,
       lectures: renderLectures,
       backlog: renderBacklog,
       focus: renderFocus,

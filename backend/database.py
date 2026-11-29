@@ -451,6 +451,170 @@ def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+
+UPGRADE_SCHEMA_SQL = """
+-- 24. lecture_release_batches (one unique Saturday release batch per week per user)
+CREATE TABLE IF NOT EXISTS lecture_release_batches (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    week_key TEXT NOT NULL,
+    week_number INTEGER NOT NULL,
+    release_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'reviewing', 'published', 'completed')),
+    auto_publish INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    published_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, week_key)
+);
+CREATE INDEX IF NOT EXISTS idx_release_batches_user ON lecture_release_batches(user_id, release_date);
+
+-- 25. lecture_sources (modular Official Platform Connectors)
+CREATE TABLE IF NOT EXISTS lecture_sources (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    connector_type TEXT NOT NULL DEFAULT 'official_api' CHECK (connector_type IN ('official_api', 'rss_feed', 'webhook', 'manual_import')),
+    base_url TEXT NOT NULL DEFAULT '',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    is_enabled INTEGER NOT NULL DEFAULT 0,
+    last_synced_at TEXT,
+    last_status TEXT NOT NULL DEFAULT 'idle',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 26. provider_configs (server-side encrypted AI provider keys — NEVER exposed to frontend)
+CREATE TABLE IF NOT EXISTS provider_configs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    provider_key TEXT NOT NULL CHECK (provider_key IN ('openrouter', 'xai', 'groq', 'gemini', 'openai', 'custom_openai')),
+    display_name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api_key_encrypted TEXT NOT NULL DEFAULT '',
+    api_key_masked TEXT NOT NULL DEFAULT '',
+    selected_model TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    is_free_tier_available INTEGER NOT NULL DEFAULT 0,
+    pricing_note TEXT NOT NULL DEFAULT '',
+    connection_status TEXT NOT NULL DEFAULT 'untested',
+    rate_limit_info TEXT NOT NULL DEFAULT '',
+    last_tested_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, provider_key)
+);
+
+-- 27. available_ai_models (real discovered models per provider with pricing & capabilities)
+CREATE TABLE IF NOT EXISTS available_ai_models (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    provider_key TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    is_free INTEGER NOT NULL DEFAULT 0,
+    prompt_price_per_1m REAL,
+    completion_price_per_1m REAL,
+    context_length INTEGER NOT NULL DEFAULT 0,
+    supports_tools INTEGER NOT NULL DEFAULT 0,
+    supports_structured_output INTEGER NOT NULL DEFAULT 0,
+    supports_vision INTEGER NOT NULL DEFAULT 0,
+    pricing_verified INTEGER NOT NULL DEFAULT 0,
+    fetched_at TEXT NOT NULL,
+    UNIQUE(user_id, provider_key, model_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ai_models_user_prov ON available_ai_models(user_id, provider_key, is_free);
+
+-- 28. ai_model_evaluations (real weighted benchmark scores — never fabricated)
+CREATE TABLE IF NOT EXISTS ai_model_evaluations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    provider_key TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    tool_calling_score REAL,
+    planning_score REAL,
+    arabic_score REAL,
+    structured_output_score REAL,
+    speed_score REAL,
+    reliability_score REAL,
+    weighted_total REAL,
+    latency_ms INTEGER,
+    is_complete INTEGER NOT NULL DEFAULT 0,
+    selection_reason TEXT NOT NULL DEFAULT '',
+    evaluated_at TEXT NOT NULL
+);
+
+-- 29. ai_model_assignments (model roles, primary/backup fallback, free_only_mode)
+CREATE TABLE IF NOT EXISTS ai_model_assignments (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    role_key TEXT NOT NULL CHECK (role_key IN ('daily_assistant', 'planner', 'analytics', 'intake_extractor')),
+    primary_provider TEXT NOT NULL DEFAULT 'openrouter',
+    primary_model TEXT NOT NULL DEFAULT 'openrouter/free',
+    backup_provider TEXT NOT NULL DEFAULT '',
+    backup_model TEXT NOT NULL DEFAULT '',
+    auto_fallback INTEGER NOT NULL DEFAULT 1,
+    free_only_mode INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, role_key)
+);
+
+-- 30. scheduling_runs (weekly plan previews, capacity metrics, publish history)
+CREATE TABLE IF NOT EXISTS scheduling_runs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    batch_id TEXT REFERENCES lecture_release_batches(id) ON DELETE SET NULL,
+    week_start_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'preview' CHECK (status IN ('preview', 'published', 'superseded')),
+    total_watch_minutes INTEGER NOT NULL DEFAULT 0,
+    total_homework_minutes INTEGER NOT NULL DEFAULT 0,
+    math_minutes INTEGER NOT NULL DEFAULT 0,
+    other_minutes INTEGER NOT NULL DEFAULT 0,
+    available_week_minutes INTEGER NOT NULL DEFAULT 0,
+    deficit_minutes INTEGER NOT NULL DEFAULT 0,
+    pressure_level TEXT NOT NULL DEFAULT 'balanced',
+    plan_json TEXT NOT NULL DEFAULT '{}',
+    comparison_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    published_at TEXT
+);
+
+-- 31. import_jobs (audit trail for text/CSV/Excel/URL/image/connector lecture imports)
+CREATE TABLE IF NOT EXISTS import_jobs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    batch_id TEXT REFERENCES lecture_release_batches(id) ON DELETE SET NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('text', 'csv', 'excel', 'url', 'image', 'chat', 'quick_add', 'connector')),
+    raw_summary TEXT NOT NULL DEFAULT '',
+    imported_count INTEGER NOT NULL DEFAULT 0,
+    skipped_duplicates INTEGER NOT NULL DEFAULT 0,
+    missing_fields_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'completed',
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def run_safe_migrations(conn: sqlite3.Connection) -> None:
+    """Idempotent additive migration: preserves all existing 49 backlog lectures and user data."""
+    conn.executescript(UPGRADE_SCHEMA_SQL)
+    existing_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(lectures)").fetchall()
+    }
+    additive_cols = [
+        ("lecture_source", "TEXT NOT NULL DEFAULT 'backlog_seed'"),
+        ("release_batch_id", "TEXT REFERENCES lecture_release_batches(id) ON DELETE SET NULL"),
+        ("release_date", "TEXT NOT NULL DEFAULT ''"),
+        ("lecture_url", "TEXT NOT NULL DEFAULT ''"),
+        ("scheduling_status", "TEXT NOT NULL DEFAULT 'unscheduled'"),
+    ]
+    for col_name, col_def in additive_cols:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE lectures ADD COLUMN {col_name} {col_def}")
+
+
 def init_db(db_path: Path | None = None) -> None:
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        run_safe_migrations(conn)

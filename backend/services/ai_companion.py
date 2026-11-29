@@ -24,6 +24,10 @@ from backend.config import settings
 from backend.database import utc_now_iso
 from backend.seed import arabic_lecture_ordinal
 from backend.services.analytics import generate_weekly_report, get_analytics_summary
+from backend.services.ai_providers import select_best_free_model
+from backend.services.intake import commit_intake_items, get_or_create_saturday_batch, parse_text_intake
+from backend.services.weekly_planner import preview_weekly_batch_schedule, replan_remaining_week
+
 from backend.services.scheduler import (
     analyze_day_capacity,
     check_time_conflict,
@@ -397,6 +401,56 @@ def handle_ai_message(
     tomorrow = today + timedelta(days=1)
     executed_tools: list[dict[str, Any]] = []
     pending_action: dict[str, Any] | None = None
+
+
+    # 0A. AI Free Model Selector command ("اختارلي أفضل موديل مجاني")
+    if any(k in text for k in ["أفضل موديل مجاني", "افضل موديل مجاني", "اختارلي موديل", "اختر أفضل موديل"]):
+        sel = select_best_free_model(conn, user_id, free_only=True, role_key="daily_assistant")
+        executed_tools.append({"tool": "select_best_free_model", "result": {"is_complete": sel["is_complete"]}})
+        if sel.get("selected"):
+            w = sel["selected"]
+            reply = f"تم تقييم الموديلات المجانية واختيار **{w['model_id']}** ({w['provider_key']}) بمجموع {w['weighted_total']}/100.\n{w['reason']}"
+        else:
+            reply = sel["reason"]
+        return {"reply": reply, "tool_calls": executed_tools, "pending_action": None, "provider": "study_os_coach"}
+
+    # 0B. Multi-lecture Saturday Intake ("محاضرات السبت" / "نزلت محاضرات السبت")
+    if any(k in text for k in ["محاضرات السبت", "دفعة السبت", "نزلت المحاضرات الجديدة"]):
+        batch = get_or_create_saturday_batch(conn, user_id)
+        parsed = parse_text_intake(conn, user_id, text)
+        if parsed:
+            imp = commit_intake_items(conn, user_id, batch["id"], parsed, source_type="chat", raw_summary=text)
+            executed_tools.append({"tool": "saturday_intake", "result": {"imported": imp["imported_count"], "skipped": imp["skipped_duplicates"]}})
+            prev = preview_weekly_batch_schedule(conn, user_id, batch_id=batch["id"])
+            executed_tools.append({"tool": "preview_weekly_batch", "result": {"run_id": prev["run_id"]}})
+            s = prev["summary"]
+            missing_note = ""
+            if imp["missing_fields"]:
+                missing_note = "\n⚠️ توجد بيانات ناقصة تحتاج مراجعتك قبل الاعتماد: " + "، ".join(str(m.get("missing_fields")) for m in imp["missing_fields"])
+            reply = (
+                f"استقبلت {imp['imported_count']} محاضرة جديدة في دفعة السبت ({batch['release_date']}) وحسبت مدة المشاهدة على 1.5x مع الواجب الكامل.\n"
+                f"• إجمالي المشاهدة: {s['watch_hours']} س | الواجبات: {s['homework_hours']} س | المتاح خلال الأسبوع: {s['available_week_hours']} س | الضغط: {s['pressure_level']}."
+                f"{missing_note}\n"
+                "جهّزت لك معاينة جدول الأسبوع كاملًا — تحب أعتمده وأنشره في جدولك الآن؟"
+            )
+            pending_action = {
+                "tool": "publish_weekly_batch",
+                "args": {"run_id": prev["run_id"]},
+                "summary": f"اعتماد ونشر جدول أسبوع {batch['release_date']} ({s['new_tasks_count']} مهمة).",
+            }
+            return {"reply": reply, "tool_calls": executed_tools, "pending_action": pending_action, "provider": "study_os_coach"}
+        else:
+            prev = preview_weekly_batch_schedule(conn, user_id, batch_id=batch["id"])
+            s = prev["summary"]
+            if s["new_tasks_count"] > 0:
+                reply = (
+                    f"فتحت دفعة السبت ({batch['release_date']}) وجهّزت خطة الأسبوع ({s['new_tasks_count']} مهمة، مشاهدة {s['watch_hours']} س، واجبات {s['homework_hours']} س).\n"
+                    "اضغط تأكيد بالأسفل لاعتماد الجدول، أو افتح صفحة «مركز محاضرات السبت» لمراجعته وتعديله."
+                )
+                pending_action = {"tool": "publish_weekly_batch", "args": {"run_id": prev["run_id"]}, "summary": f"اعتماد جدول أسبوع {batch['release_date']}."}
+            else:
+                reply = f"فتحت دفعة السبت ({batch['release_date']})، لكن لسه مفيش محاضرات جديدة مضافة فيها. اكتبلي المحاضرات الجديدة بمددها أو استوردها من «مركز محاضرات السبت»."
+            return {"reply": reply, "tool_calls": executed_tools, "pending_action": pending_action, "provider": "study_os_coach"}
 
     # 1. Emotional burnout / fatigue ("زهقت", "تعبان", "مش قادر", "أريح")
     if any(k in text for k in ["زهقت", "تعبان", "مش قادر", "مخنوق", "أريح", "اريح", "راحة"]):
