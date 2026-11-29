@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STUDY OS — كل يوم محسوب. كل خطوة بتقربك.</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Auth Overlay (shown only if not logged in) -->
+  <div id="auth-overlay" class="auth-overlay hidden">
+    <div class="auth-card">
+      <div class="brand-mark">STUDY OS</div>
+      <p class="auth-tagline">كل يوم محسوب. كل خطوة بتقربك.</p>
+      <form id="login-form" class="stack-md">
+        <label class="field">
+          <span>البريد الإلكتروني</span>
+          <input type="email" id="login-email" value="student@studyos.local" required />
+        </label>
+        <label class="field">
+          <span>كلمة المرور</span>
+          <input type="password" id="login-password" value="studyos2026" required />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">تسجيل الدخول</button>
+        <button type="button" id="demo-login-btn" class="btn btn-ghost btn-block">دخول سريع لحسابي المحلي المُجهّز</button>
+        <p id="auth-error" class="error-text hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- App Shell -->
+  <div id="app-shell" class="app-shell">
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="القائمة الرئيسية">
+      <div class="sidebar-header">
+        <div class="brand-wrap">
+          <div class="brand-logo">S</div>
+          <div class="brand-text">
+            <strong>STUDY OS</strong>
+            <span>الثانوية العامة • علمي رياضة</span>
+          </div>
+        </div>
+        <button id="collapse-sidebar-btn" class="icon-btn" title="طي القائمة">☰</button>
+      </div>
+
+      <nav class="nav-groups" id="nav-links">
+        <div class="nav-group-label">يومي وجدولي</div>
+        <button class="nav-item active" data-page="today"><span class="nav-ico">☀️</span><span>مهام اليوم</span></button>
+        <button class="nav-item" data-page="dashboard"><span class="nav-ico">⌂</span><span>الصفحة الرئيسية</span></button>
+        <button class="nav-item" data-page="schedule"><span class="nav-ico">▦</span><span>الجدول الذكي</span></button>
+        <button class="nav-item" data-page="calendar"><span class="nav-ico">◫</span><span>التقويم والحصص</span></button>
+
+        <div class="nav-group-label">المواد والتراكمات</div>
+        <button class="nav-item" data-page="subjects"><span class="nav-ico">◈</span><span>المواد الدراسية</span></button>
+        <button class="nav-item" data-page="lectures"><span class="nav-ico">▶</span><span>المحاضرات</span></button>
+        <button class="nav-item" data-page="backlog"><span class="nav-ico">◷</span><span>التراكمات</span></button>
+        <button class="nav-item" data-page="focus"><span class="nav-ico">◎</span><span>غرفة التركيز</span></button>
+
+        <div class="nav-group-label">الذكاء والتحليل</div>
+        <button class="nav-item" data-page="ai"><span class="nav-ico">✦</span><span>المساعد الذكي</span></button>
+        <button class="nav-item" data-page="analytics"><span class="nav-ico">▥</span><span>التحليلات</span></button>
+        <button class="nav-item" data-page="weekly-review"><span class="nav-ico">▤</span><span>التقرير الأسبوعي</span></button>
+        <button class="nav-item" data-page="achievements"><span class="nav-ico">◇</span><span>الإنجازات</span></button>
+
+        <div class="nav-group-label">الحياة والعبادة</div>
+        <button class="nav-item" data-page="prayers"><span class="nav-ico">☽</span><span>مواقيت الصلاة</span></button>
+        <button class="nav-item" data-page="spiritual"><span class="nav-ico">۞</span><span>القرآن والأذكار</span></button>
+        <button class="nav-item" data-page="notifications"><span class="nav-ico">◉</span><span>الإشعارات</span></button>
+
+        <div class="nav-group-label">النظام</div>
+        <button class="nav-item" data-page="settings"><span class="nav-ico">⚙</span><span>الإعدادات</span></button>
+        <button class="nav-item" data-page="data"><span class="nav-ico">⇅</span><span>النسخ الاحتياطي</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="logout-btn" class="btn btn-ghost btn-sm btn-block">تسجيل الخروج</button>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-right">
+          <button id="mobile-menu-btn" class="icon-btn mobile-only" aria-label="فتح القائمة">☰</button>
+          <div>
+            <h1 id="page-title" class="page-title">مهام اليوم</h1>
+            <p id="page-subtitle" class="page-subtitle">كل يوم محسوب. كل خطوة بتقربك.</p>
+          </div>
+        </div>
+        <div class="topbar-left">
+          <span id="offline-pill" class="pill pill-warn hidden">وضع عدم الاتصال — يتم الحفظ محليًا</span>
+          <button id="mini-timer-pill" class="pill pill-accent hidden" data-page-jump="focus">⏱ <span id="mini-timer-text">25:00</span></button>
+          <button id="theme-toggle-btn" class="icon-btn" title="تبديل المظهر">◐</button>
+          <button id="open-ai-drawer-btn" class="btn btn-primary btn-sm">✦ المساعد الذكي</button>
+        </div>
+      </header>
+
+      <main id="page-root" class="page-root" tabindex="-1">
+        <div class="loading-state">جاري تحميل بياناتك...</div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Floating AI Context Panel (accessible from any page) -->
+  <aside id="ai-drawer" class="ai-drawer hidden" aria-label="لوحة المساعد الذكي">
+    <div class="ai-drawer-header">
+      <div>
+        <strong>المساعد الدراسي الذكي</strong>
+        <div id="ai-context-badge" class="muted-xs">متصل بسياق: مهام اليوم</div>
+      </div>
+      <button id="close-ai-drawer-btn" class="icon-btn">✕</button>
+    </div>
+    <div class="ai-quick-chips" id="ai-drawer-chips"></div>
+    <div id="ai-drawer-messages" class="ai-messages"></div>
+    <form id="ai-drawer-form" class="ai-input-bar">
+      <input type="text" id="ai-drawer-input" placeholder="اكتب رسالتك باللهجة المصرية..." autocomplete="off" />
+      <button type="submit" class="btn btn-primary btn-sm">إرسال</button>
+    </form>
+  </aside>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <!-- Generic Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="modal-title"></h3>
+        <button id="modal-close" class="icon-btn">✕</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/pages.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

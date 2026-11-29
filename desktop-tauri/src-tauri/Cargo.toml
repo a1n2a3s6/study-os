@@ -1,0 +1,19 @@
+[package]
+name = "study-os-floating-timer"
+version = "1.0.0"
+description = "STUDY OS — Always-on-Top Floating Desktop Focus Timer for Windows"
+authors = ["STUDY OS"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

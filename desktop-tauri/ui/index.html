@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>STUDY OS — المؤقت العائم</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: transparent; overflow: hidden;
+      font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
+    }
+    .shell {
+      width: 100%; height: 100%;
+      background: rgba(22, 30, 39, 0.92);
+      color: #E8EEF3;
+      border: 1px solid rgba(93, 152, 190, 0.35);
+      border-radius: 14px;
+      padding: 8px 12px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      backdrop-filter: blur(10px);
+    }
+    .top {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      -webkit-app-region: drag;
+      cursor: grab;
+    }
+    .task-name {
+      font-size: 11.5px; color: #9FB5C7;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px;
+    }
+    .controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .clock {
+      font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums;
+      letter-spacing: 1px; color: #FFFFFF; line-height: 1;
+    }
+    .btns { display: flex; gap: 4px; -webkit-app-region: no-drag; }
+    button {
+      border: none; border-radius: 7px; padding: 4px 8px;
+      background: rgba(255,255,255,0.10); color: #fff;
+      font-size: 12px; cursor: pointer; font-family: inherit;
+    }
+    button:hover { background: rgba(93, 152, 190, 0.45); }
+    button.primary { background: #2E5A78; }
+    button.ok { background: #3D7A6E; }
+    .mini .task-name, .mini .hide-in-mini { display: none; }
+    .mini .clock { font-size: 22px; }
+  </style>
+</head>
+<body>
+  <div id="shell" class="shell" data-tauri-drag-region>
+    <div class="top" data-tauri-drag-region>
+      <span id="task-name" class="task-name">جلسة تركيز — STUDY OS</span>
+      <div class="btns">
+        <button id="mini-btn" title="وضع مصغر">◱</button>
+        <button id="opacity-btn" title="الشفافية">◐</button>
+        <button id="hide-btn" title="إخفاء (Ctrl+Shift+T)">✕</button>
+      </div>
+    </div>
+    <div class="controls">
+      <div id="clock" class="clock">25:00</div>
+      <div class="btns">
+        <button id="play-btn" class="primary">▶</button>
+        <button id="done-btn" class="ok hide-in-mini" title="إكمال وحفظ">✓</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    const API_BASE = localStorage.getItem("study_os_api") || "http://127.0.0.1:8000";
+    const invoke = window.__TAURI__?.core?.invoke;
+    let remaining = 25 * 60, elapsed = 0, running = false, mini = false, opacity = 0.92;
+    let sessionId = null, token = localStorage.getItem("study_os_token") || "";
+
+    function fmt(s) {
+      return `${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
+    }
+    function render() {
+      document.getElementById("clock").textContent = fmt(remaining);
+      document.getElementById("play-btn").textContent = running ? "❚❚" : "▶";
+    }
+    async function ensureToken() {
+      if (token) return token;
+      try {
+        const r = await fetch(`${API_BASE}/api/auth/demo-login`, { method: "POST" });
+        const d = await r.json();
+        token = d.token;
+        localStorage.setItem("study_os_token", token);
+      } catch {}
+      return token;
+    }
+    async function syncFinish(completeTask) {
+      if (elapsed < 5) return;
+      const payload = {
+        planned_seconds: 1500,
+        actual_seconds: elapsed,
+        status: "completed",
+        source: "desktop_tauri",
+        started_at: new Date(Date.now() - elapsed * 1000).toISOString(),
+        ended_at: new Date().toISOString(),
+      };
+      try {
+        await ensureToken();
+        if (sessionId) {
+          await fetch(`${API_BASE}/api/focus/${sessionId}/finish`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ actual_seconds: elapsed, status: "completed", complete_task: completeTask }),
+          });
+        } else {
+          await fetch(`${API_BASE}/api/focus/sync-offline`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ sessions: [payload] }),
+          });
+        }
+      } catch {
+        const q = JSON.parse(localStorage.getItem("study_os_desktop_offline") || "[]");
+        q.push(payload);
+        localStorage.setItem("study_os_desktop_offline", JSON.stringify(q));
+      }
+      elapsed = 0; sessionId = null;
+    }
+    setInterval(() => {
+      if (!running) return;
+      elapsed++; remaining = Math.max(0, remaining - 1);
+      render();
+      if (remaining === 0) { running = false; syncFinish(false); render(); }
+    }, 1000);
+
+    document.getElementById("play-btn").onclick = async () => {
+      running = !running;
+      if (running && !sessionId) {
+        try {
+          await ensureToken();
+          const r = await fetch(`${API_BASE}/api/focus/start`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ timer_type: "focus", mode: "countdown", planned_seconds: remaining, source: "desktop_tauri" }),
+          });
+          sessionId = (await r.json()).id;
+        } catch {}
+      }
+      render();
+    };
+    document.getElementById("done-btn").onclick = async () => {
+      running = false; await syncFinish(true); remaining = 25 * 60; render();
+    };
+    document.getElementById("mini-btn").onclick = () => {
+      mini = !mini;
+      document.getElementById("shell").classList.toggle("mini", mini);
+      if (invoke) invoke("toggle_mini_mode", { mini });
+    };
+    document.getElementById("opacity-btn").onclick = () => {
+      opacity = opacity > 0.7 ? 0.65 : 0.92;
+      document.getElementById("shell").style.background = `rgba(22, 30, 39, ${opacity})`;
+    };
+    document.getElementById("hide-btn").onclick = () => {
+      if (invoke) invoke("hide_timer");
+    };
+    render();
+  </script>
+</body>
+</html>
