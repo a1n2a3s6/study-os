@@ -1364,11 +1364,17 @@ def update_preferences(body: PreferencesUpdate, user: dict = Depends(get_current
 @app.get("/api/export/pdf")
 def api_export_pdf(target_date: str | None = None, user: dict = Depends(get_current_user)):
     with db_session() as conn:
-        pdf_bytes = export_schedule_pdf(conn, user["id"], target_date=target_date)
+        data = export_schedule_pdf(conn, user["id"], target_date=target_date)
+    if data.startswith(b"%PDF"):
+        return Response(
+            content=data,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="study-os-schedule.pdf"'},
+        )
     return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": 'attachment; filename="study-os-schedule.pdf"'},
+        content=data,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": 'inline; filename="study-os-schedule-print.html"'},
     )
 
 

@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+DATA_DIR = Path("/tmp/study_os_data") if IS_VERCEL else (BASE_DIR / "data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 

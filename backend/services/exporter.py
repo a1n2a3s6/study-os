@@ -7,7 +7,10 @@ import json
 from datetime import date
 from typing import Any
 
-import weasyprint
+try:
+    import weasyprint
+except ImportError:
+    weasyprint = None
 
 EXPORT_TABLES = [
     "subjects",
@@ -233,6 +236,8 @@ def export_schedule_pdf(conn, user_id: str, target_date: str | None = None) -> b
 </body>
 </html>
 """
+    if weasyprint is None:
+        return html.encode("utf-8")
     return weasyprint.HTML(string=html).write_pdf()
 
 
